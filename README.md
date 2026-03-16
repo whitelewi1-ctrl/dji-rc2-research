@@ -441,7 +441,7 @@ DJI Fly 读取 state=15 → 自我卸载
 
 ### 远程访问
 
-- **Termux SSH**: `sshpass -p "[PASSWORD]" ssh -p 8022 [RC2_IP]`
+- **Termux SSH**: `sshpass -p "[REDACTED]" ssh -p 8022 [REDACTED]`
 - **Root 命令**: `su -c 'command'`
 - **分区 dump**: `su -c 'dd if=/dev/block/by-name/xxx of=/sdcard/xxx.bin bs=4096'`
 
@@ -777,7 +777,47 @@ DJI 通过 `/vendor/etc/dji_pms_manifest.json` 控制哪些 Android 原生应用
 | 各种按钮组合开机 | 均正常启动进入卡 logo 状态 |
 | DJI Assistant 2 | 不识别 — 需要 `2CA3:0020` DBUS 接口，设备只暴露 ADB |
 | 等待 30+ 分钟 | 无变化 |
-| 拆机 (尝试进 EDL) | 螺丝已拆，卡扣极紧无法打开 |
+| 拆机 (尝试进 EDL) | 已拆开，PCB 版本与社区参考图不同（封装更先进） |
+| OTG 键盘 (音量减+电源) | 成功关机，确认按键映射有效 |
+| OTG 以太网 | 链路建立但 RC2 无网络包（boot logo 阶段网络栈未运行） |
+| AOA HID 键盘模拟 | 注册成功但发送事件 pipe error（DJI USB 栈不支持 AOA） |
+| PCB 测试点短接 GND | 测试点众多无标识，逐个尝试中，尚未触发 EDL/fastboot |
+| ADB brute force 抢窗口 (500次) | 失败 — adbd 上线即 offline，无正常窗口期 |
+| USB reset + ADB 循环 (50次) | 失败 — reset 后 adbd 仍 offline |
+| 伪装 DJI 身份 CNXN | 设备主动断开 USB 连接 |
+| AOA 切换 accessory+ADB (`18d1:2d01`) | 成功切换模式！但 ADB 仍 offline，accessory 通道无 handler |
+| AOA accessory 通道发送 DUML 命令 | 超时 — 设备端 boot logo 阶段无 accessory handler |
+| USB control vendor request 全扫描 | 0x33 返回 AOA 版本 (0x0200)，无 DJI 私有命令 |
+| USB gadget 配置操作 (SET_CONFIG) | 无法触发新 USB 模式 |
+| ADB AUTH 签名认证 (RSA key) | adbd 不回应 CNXN，根本走不到 AUTH 阶段 |
+| EP0 control transfer 溢出 (4KB vendor req) | 接受但不崩溃 — USB 栈缓冲区足够 |
+| AOA string 溢出 (4KB × 6 strings) | 全部接受，不崩溃 |
+| HID 注册洪泛 (255 个 HID 设备) | 全超时但不崩溃 |
+| GET_DESCRIPTOR 溢出 (wLength=65535) | 无异常 |
+| SET_ADDRESS 篡改 + SET/CLEAR_FEATURE | 100 轮无效 |
+| Bulk + Control 并发轰炸 (200 轮) | 不崩溃 |
+| 无电池纯 USB 供电启动 | 板子不拉电流，无法启动 |
+
+### USB 攻击面分析
+
+**ADB 路线已确认死亡。所有软件层面攻击均失败。** DJI 魔改的 adbd 在内核层面锁死：
+- 不响应任何 ADB CNXN 握手（无论身份标识如何）
+- 收到 bulk 端点数据后主动断开 USB 连接
+- USB reset 后重新初始化仍为 offline 状态
+- 无时序窗口可利用（500次高频尝试均失败）
+
+**AOA 发现：** 设备支持 AOA 2.0，可通过 control transfer 成功切换到 accessory+ADB 模式 (`18d1:2d01`)，暴露两个接口：
+- IF0: AOA accessory 数据通道 (class 0xFF/0xFF) — 可写入但设备端无 handler
+- IF1: ADB (class 0xFF/0x42) — 仍 offline
+
+**USB vendor request 发现：**
+- `0x33` (IN): 返回 `0x0200` — AOA 协议版本
+- `0x34` (OUT): 接受 — AOA SEND_STRING (可承受 4KB 数据不崩溃)
+- `0x35` (OUT): 接受 — AOA START_ACCESSORY
+- `0x3a` (OUT): 接受 — AOA REGISTER_HID
+- 无 DJI 私有 vendor request 响应
+
+**USB 栈稳健性：** Qualcomm kernel 5.4 的 USB gadget 驱动极其稳健，经受了溢出、洪泛、并发攻击均未崩溃。标准 fuzzing 无法打穿。
 
 ### RC2 按键定义 (来自社区)
 
@@ -891,7 +931,7 @@ DJI Assistant 2 的所有日志 (`ui_ass2.log`) 均进行了 base64 加密，无
 
 ---
 
-*探索日期: 2026-03-10 ~ 2026-03-11*
-*当前状态: **已变砖** — DJI Fly 自动更新后卡 boot logo。ADB offline，DJI Assistant 2 无法识别。等待拆机进 EDL 9008 或寄修。*
+*探索日期: 2026-03-10 ~ 2026-03-16*
+*当前状态: **已变砖，已拆机，ADB 软件攻击面已穷尽** — DJI Fly 自动更新后卡 boot logo。所有 ADB/USB 软件层面恢复手段均已尝试并失败。仅剩物理方式（PCB 测试点进 EDL 9008，需 1kΩ 电阻+万用表）或寄 DJI 官方售后。*
 *⚠️ 严禁回锁 BL — 回锁可能导致硬砖（vbmeta 校验失败无法启动）。售后拒修。*
 *⚠️ **切勿在 root 后的 RC2 上更新 DJI Fly** — 更新后检测 TEE 失效会导致无法启动。*
